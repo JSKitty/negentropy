@@ -61,16 +61,40 @@ impl IdSet {
     /// Insert `key`. Returns true if it was not already present.
     #[inline]
     pub(crate) fn insert(&mut self, key: &[u8; ID_SIZE]) -> bool {
-        let mut i = Self::hash_index(key, self.cap_mask);
+        self.insert_from(key)
+    }
+
+    /// Insert `key` from a borrowed slice of exactly [`ID_SIZE`] bytes,
+    /// returning true if it was not already present.
+    ///
+    /// This is the hot path when decoding a wire IdList: the ids arrive as a
+    /// slice inside the message buffer, so hashing and copying directly from
+    /// the slice avoids materializing an intermediate `[u8; ID_SIZE]` first.
+    #[inline]
+    pub(crate) fn insert_from(&mut self, key: &[u8]) -> bool {
+        debug_assert!(key.len() == ID_SIZE);
+
+        let w0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(key[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(key[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(key[24..32].try_into().unwrap());
+
+        let mut h = w0
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(w1);
+        h = h.rotate_left(31).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(w2);
+        h = h.rotate_left(31).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(w3);
+
+        let mut i = h as usize & self.cap_mask;
         loop {
             match self.state[i] {
                 EMPTY => {
-                    self.keys[i] = *key;
+                    self.keys[i].copy_from_slice(key);
                     self.state[i] = FULL;
                     self.len += 1;
                     return true;
                 }
-                FULL if self.keys[i] == *key => {
+                FULL if &self.keys[i][..] == key => {
                     // Already present (possibly a tombstone being resurrected).
                     self.state[i] = FULL;
                     return false;

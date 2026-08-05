@@ -224,8 +224,8 @@ where
                     let mut their_elems = IdSet::with_capacity(num_ids as usize);
 
                     for _ in 0..num_ids {
-                        let e: [u8; ID_SIZE] = get_byte_array(&mut query)?;
-                        their_elems.insert(&e);
+                        let e: &[u8] = get_bytes(&mut query, ID_SIZE)?;
+                        their_elems.insert_from(e);
                     }
 
                     self.storage.iterate(lower, upper, &mut |item: Item, _| {
