@@ -44,6 +44,21 @@ const MAX_U64: u64 = u64::MAX;
 const BUCKETS: usize = 16;
 const DOUBLE_BUCKETS: usize = BUCKETS * 2;
 
+/// Append all 32-byte ids in `wire_ids` (which must contain exactly `num`
+/// ids) to `ids` as [`Id`]s. Fast path for entries where our range is empty:
+/// every one of their ids is then necessarily needed.
+#[inline]
+fn append_wire_ids(ids: &mut Vec<Id>, wire_ids: &[u8], num: usize) {
+    debug_assert!(wire_ids.len() == num * ID_SIZE);
+    let old_len = ids.len();
+    ids.resize_with(old_len + num, || Id::from_byte_array([0u8; ID_SIZE]));
+    let mut src_off = 0usize;
+    for dst in ids[old_len..].iter_mut() {
+        dst.copy_from_slice(&wire_ids[src_off..src_off + ID_SIZE]);
+        src_off += ID_SIZE;
+    }
+}
+
 /// Negentropy
 #[derive(Debug)]
 pub struct Negentropy<'a, T> {
@@ -223,25 +238,70 @@ where
 
                     if self.is_initiator {
                         // Initiator: classify which of their ids we have / lack.
-                        let mut their_elems = IdSet::with_capacity(num_ids as usize);
-                        for _ in 0..num_ids {
-                            let e: &[u8] = get_bytes(&mut query, ID_SIZE)?;
-                            their_elems.insert_from(e);
-                        }
-                        self.storage.iterate(lower, upper, &mut |item: Item, _| {
-                            let k: Id = item.id;
-                            if !their_elems.contains(k.as_bytes()) {
-                                have_ids.push(k);
-                            } else {
-                                their_elems.remove(k.as_bytes());
-                            }
-                            Ok(true)
-                        })?;
+                        let num_client: usize = upper - lower;
+                        let wire_ids: &[u8] = get_bytes(&mut query, (num_ids as usize) * ID_SIZE)?;
 
-                        skip = true;
-                        for k in their_elems.iter_full() {
-                            need_ids.push(Id::from_byte_array(*k));
+                        if num_client == 0 {
+                            // Our range is empty: all of their ids are needed
+                            // (they cannot be ops we have). Bulk-append, no
+                            // hashing, no probe.
+                            append_wire_ids(need_ids, wire_ids, num_ids as usize);
+                        } else if (num_client * 4) < (num_ids as usize) {
+                            // Flip: our own range is tiny, their list is large.
+                            // Build an L1-resident set of OUR ids and probe
+                            // their ids against it — O(num_ids) hashes instead
+                            // of O(num_client) inserts + a big table scan.
+                            let mut our_elems = IdSet::with_capacity(num_client.min(32));
+                            self.storage.iterate(lower, upper, &mut |item: Item, _| {
+                                our_elems.insert_from(item.id.as_bytes());
+                                Ok(true)
+                            })?;
+
+                            if our_elems.is_empty() {
+                                append_wire_ids(need_ids, wire_ids, num_ids as usize);
+                            } else {
+                                for chunk in wire_ids.chunks_exact(ID_SIZE) {
+                                    if !our_elems.remove_from(chunk) {
+                                        need_ids.push(Id::from_slice(chunk)?);
+                                    }
+                                }
+                                // Remaining our-ids were absent from their list:
+                                // push in STORAGE order (iter_full order may
+                                // differ between runs — golden requires stable
+                                // have order).
+                                if !our_elems.is_empty() {
+                                    let mut idx = lower;
+                                    while idx < upper {
+                                        if let Some(Item { id, .. }) = self.storage.get_item(idx)? {
+                                            if our_elems.remove_from(id.as_bytes()) {
+                                                have_ids.push(id);
+                                            }
+                                        }
+                                        idx += 1;
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut their_elems = IdSet::with_capacity(num_ids as usize);
+                            for chunk in wire_ids.chunks_exact(ID_SIZE) {
+                                their_elems.insert_from(chunk);
+                            }
+                            self.storage.iterate(lower, upper, &mut |item: Item, _| {
+                                let k: Id = item.id;
+                                if !their_elems.contains(k.as_bytes()) {
+                                    have_ids.push(k);
+                                } else {
+                                    their_elems.remove(k.as_bytes());
+                                }
+                                Ok(true)
+                            })?;
+
+                            skip = true;
+                            for k in their_elems.iter_full() {
+                                need_ids.push(Id::from_byte_array(*k));
+                            }
                         }
+                        skip = true;
                     } else {
                         // Relay (non-initiator): the classify pass is dead work here
                         // (its only outputs, have_ids / need_ids, are initiator-only).

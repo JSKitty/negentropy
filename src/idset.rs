@@ -45,7 +45,7 @@ impl IdSet {
 
     /// Hash a 32-byte key to a table index.
     #[inline]
-    fn hash_index(key: &[u8; ID_SIZE], mask: usize) -> usize {
+    fn hash_index(key: &[u8], mask: usize) -> usize {
         let w0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
         let w1 = u64::from_le_bytes(key[8..16].try_into().unwrap());
         let w2 = u64::from_le_bytes(key[16..24].try_into().unwrap());
@@ -117,6 +117,36 @@ impl IdSet {
                 _ => i = (i + 1) & self.cap_mask,
             }
         }
+    }
+
+    /// Remove `key` from a borrowed slice of exactly [`ID_SIZE`] bytes.
+    /// Returns true if it was present (i.e. was removed).
+    ///
+    /// This is the hot probe of the flipped classify direction: hashing and
+    /// comparing directly against the wire slice avoids materializing an
+    /// intermediate `[u8; ID_SIZE]`.
+    #[inline]
+    pub(crate) fn remove_from(&mut self, key: &[u8]) -> bool {
+        debug_assert!(key.len() == ID_SIZE);
+
+        let mut i = Self::hash_index(key, self.cap_mask);
+        loop {
+            match self.state[i] {
+                EMPTY => return false,
+                FULL if &self.keys[i][..] == key => {
+                    self.state[i] = TOMB;
+                    self.len -= 1;
+                    return true;
+                }
+                _ => i = (i + 1) & self.cap_mask,
+            }
+        }
+    }
+
+    /// Is the set empty?
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// Remove `key`. Returns true if it was present.
