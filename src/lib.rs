@@ -18,23 +18,22 @@ extern crate test;
 #[cfg(feature = "std")]
 extern crate std;
 
-#[cfg(not(feature = "std"))]
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 #[cfg(feature = "std")]
-use std::collections::HashSet;
 
 mod constants;
 mod encoding;
 mod error;
 mod id;
+mod idset;
 mod sha256;
 mod storage;
 mod types;
 
 pub use self::constants::{FINGERPRINT_SIZE, ID_SIZE, PROTOCOL_VERSION};
-use self::encoding::{decode_var_int, encode_var_int, get_byte_array, get_bytes};
+use self::encoding::{decode_var_int, encode_var_int, encode_var_int_to, get_byte_array, get_bytes};
+use self::idset::IdSet;
 pub use self::error::Error;
 pub use self::id::Id;
 pub use self::storage::{NegentropyStorageBase, NegentropyStorageVector, Storage};
@@ -208,8 +207,8 @@ where
                         // do_skip
                         if skip {
                             skip = false;
-                            o.extend(self.encode_bound(&prev_bound));
-                            o.extend(self.encode_mode(Mode::Skip));
+                            self.encode_bound_to(&mut o, &prev_bound);
+                            self.encode_mode_to(&mut o, Mode::Skip);
                         }
 
                         o.extend(self.split_range(lower, upper, curr_bound)?);
@@ -220,24 +219,21 @@ where
                 Mode::IdList => {
                     let num_ids: u64 = decode_var_int(&mut query)?;
 
-                    #[cfg(feature = "std")]
-                    let mut their_elems: HashSet<Id> = HashSet::with_capacity(num_ids as usize);
-                    #[cfg(not(feature = "std"))]
-                    let mut their_elems: BTreeSet<Id> = BTreeSet::new();
+                    let mut their_elems = IdSet::with_capacity(num_ids as usize);
 
                     for _ in 0..num_ids {
                         let e: [u8; ID_SIZE] = get_byte_array(&mut query)?;
-                        their_elems.insert(Id::from_byte_array(e));
+                        their_elems.insert(&e);
                     }
 
                     self.storage.iterate(lower, upper, &mut |item: Item, _| {
                         let k: Id = item.id;
-                        if !their_elems.contains(&k) {
+                        if !their_elems.contains(k.as_bytes()) {
                             if self.is_initiator {
                                 have_ids.push(k);
                             }
                         } else {
-                            their_elems.remove(&k);
+                            their_elems.remove(k.as_bytes());
                         }
 
                         Ok(true)
@@ -246,15 +242,15 @@ where
                     if self.is_initiator {
                         skip = true;
 
-                        for k in their_elems.into_iter() {
-                            need_ids.push(k);
+                        for k in their_elems.iter_full() {
+                            need_ids.push(Id::from_byte_array(*k));
                         }
                     } else {
                         // do_skip
                         if skip {
                             skip = false;
-                            o.extend(self.encode_bound(&prev_bound));
-                            o.extend(self.encode_mode(Mode::Skip));
+                            self.encode_bound_to(&mut o, &prev_bound);
+                            self.encode_mode_to(&mut o, Mode::Skip);
                         }
 
                         let mut response_ids: Vec<u8> = Vec::new();
@@ -276,8 +272,8 @@ where
                                 Ok(true)
                             })?;
 
-                        o.extend(self.encode_bound(&end_bound));
-                        o.extend(self.encode_mode(Mode::IdList));
+                        self.encode_bound_to(&mut o, &end_bound);
+                        self.encode_mode_to(&mut o, Mode::IdList);
                         o.extend(encode_var_int(num_response_ids as u64));
                         o.extend(response_ids);
 
@@ -291,8 +287,8 @@ where
                 // frameSizeLimit exceeded: Stop range processing and return a fingerprint for the remaining range
                 let remaining_fingerprint = self.storage.fingerprint(upper, storage_size)?;
 
-                full_output.extend(self.encode_bound(&Bound::with_timestamp(MAX_U64)));
-                full_output.extend(self.encode_mode(Mode::Fingerprint));
+                self.encode_bound_to(&mut full_output, &Bound::with_timestamp(MAX_U64));
+                self.encode_mode_to(&mut full_output, Mode::Fingerprint);
                 full_output.extend(remaining_fingerprint.iter());
                 break;
             } else {
@@ -316,8 +312,8 @@ where
         let mut o: Vec<u8> = Vec::with_capacity(10 + 10 + num_elems);
 
         if num_elems < DOUBLE_BUCKETS {
-            o.extend(self.encode_bound(&upper_bound));
-            o.extend(self.encode_mode(Mode::IdList));
+            self.encode_bound_to(&mut o, &upper_bound);
+            self.encode_mode_to(&mut o, Mode::IdList);
 
             o.extend(encode_var_int(num_elems as u64));
             self.storage.iterate(lower, upper, &mut |item: Item, _| {
@@ -355,8 +351,8 @@ where
                     self.get_minimal_bound(&prev_item, &curr_item)?
                 };
 
-                o.extend(self.encode_bound(&next_bound));
-                o.extend(self.encode_mode(Mode::Fingerprint));
+                self.encode_bound_to(&mut o, &next_bound);
+                self.encode_mode_to(&mut o, Mode::Fingerprint);
                 o.extend(our_fingerprint.iter());
             }
         }
@@ -397,33 +393,28 @@ where
 
     // Encoding
     #[inline]
-    fn encode_mode(&self, mode: Mode) -> Vec<u8> {
-        encode_var_int(mode.as_u64())
+    fn encode_mode_to(&self, out: &mut Vec<u8>, mode: Mode) {
+        encode_var_int_to(out, mode.as_u64());
     }
 
-    fn encode_timestamp_out(&mut self, timestamp: u64) -> Vec<u8> {
+    #[inline]
+    fn encode_timestamp_out_to(&mut self, out: &mut Vec<u8>, timestamp: u64) {
         if timestamp == MAX_U64 {
             self.last_timestamp_out = MAX_U64;
-            return encode_var_int(0);
+            encode_var_int_to(out, 0);
+            return;
         }
 
         let temp: u64 = timestamp;
         let timestamp: u64 = timestamp.saturating_sub(self.last_timestamp_out);
         self.last_timestamp_out = temp;
-        encode_var_int(timestamp.saturating_add(1))
+        encode_var_int_to(out, timestamp.saturating_add(1));
     }
 
-    fn encode_bound(&mut self, bound: &Bound) -> Vec<u8> {
-        let mut output: Vec<u8> = Vec::new();
-
-        output.extend(self.encode_timestamp_out(bound.item.timestamp));
-        output.extend(encode_var_int(bound.id_len as u64));
-
-        let mut bound_slice = bound.item.id.to_vec();
-        bound_slice.resize(bound.id_len, 0);
-        output.extend(bound_slice);
-
-        output
+    fn encode_bound_to(&mut self, out: &mut Vec<u8>, bound: &Bound) {
+        self.encode_timestamp_out_to(out, bound.item.timestamp);
+        encode_var_int_to(out, bound.id_len as u64);
+        out.extend_from_slice(&bound.item.id[..bound.id_len]);
     }
 
     fn get_minimal_bound(&self, prev: &Item, curr: &Item) -> Result<Bound, Error> {

@@ -37,22 +37,31 @@ pub(crate) fn decode_var_int(encoded: &mut &[u8]) -> Result<u64, Error> {
 }
 
 pub(crate) fn encode_var_int(mut n: u64) -> Vec<u8> {
-    if n == 0 {
-        return vec![0];
-    }
-
     let mut o: Vec<u8> = Vec::with_capacity(10);
-
-    while n > 0 {
-        o.push((n & 0x7F) as u8);
-        n >>= 7;
-    }
-
-    o.reverse();
-
-    for i in 0..(o.len() - 1) {
-        o[i] |= 0x80;
-    }
-
+    encode_var_int_to(&mut o, n);
     o
+}
+
+/// Append the varint encoding of `n` to `out`, without allocating.
+pub(crate) fn encode_var_int_to(out: &mut Vec<u8>, mut n: u64) {
+    if n == 0 {
+        out.push(0);
+        return;
+    }
+
+    // varint is big-endian groups of 7 bits.
+    let mut tmp = [0u8; 10];
+    let mut idx = 0;
+    while n > 0 {
+        tmp[idx] = (n & 0x7F) as u8;
+        n >>= 7;
+        idx += 1;
+    }
+    for i in (0..idx).rev() {
+        let mut b = tmp[i];
+        if i != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+    }
 }
