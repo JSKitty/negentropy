@@ -255,32 +255,50 @@ where
                             self.encode_mode_to(&mut o, Mode::Skip);
                         }
 
-                        let mut response_ids: Vec<u8> = Vec::with_capacity(upper.saturating_sub(lower) * ID_SIZE);
-                        let mut num_response_ids: usize = 0;
-                        let mut end_bound = curr_bound;
+                        // With an unlimited frame size the per-item limit check never
+                        // fires, so a single bulk id-copy is byte-identical to the
+                        // closure walk and much faster (no dyn dispatch, no per-item
+                        // extend, no per-item bounds check).
+                        if self.frame_size_limit == 0 {
+                            let n = upper.saturating_sub(lower);
+                            let mut response_ids: Vec<u8> = vec![0u8; n * ID_SIZE];
+                            self.storage.emit_ids(lower, upper, &mut response_ids)?;
 
-                        self.storage
-                            .iterate(lower, upper, &mut |item: Item, index| {
-                                if self.exceeded_frame_size_limit(
-                                    full_output.len() + response_ids.len(),
-                                ) {
-                                    end_bound = Bound::from_item(&item);
-                                    upper = index; // shrink upper so that remaining range gets correct fingerprint
-                                    return Ok(false);
-                                }
+                            self.encode_bound_to(&mut o, &curr_bound);
+                            self.encode_mode_to(&mut o, Mode::IdList);
+                            o.extend(encode_var_int(n as u64));
+                            o.append(&mut response_ids);
 
-                                response_ids.extend(item.id.iter());
-                                num_response_ids += 1;
-                                Ok(true)
-                            })?;
+                            full_output.extend(&o);
+                            o.clear();
+                        } else {
+                            let mut response_ids: Vec<u8> = Vec::with_capacity(upper.saturating_sub(lower) * ID_SIZE);
+                            let mut num_response_ids: usize = 0;
+                            let mut end_bound = curr_bound;
 
-                        self.encode_bound_to(&mut o, &end_bound);
-                        self.encode_mode_to(&mut o, Mode::IdList);
-                        o.extend(encode_var_int(num_response_ids as u64));
-                        o.append(&mut response_ids);
+                            self.storage
+                                .iterate(lower, upper, &mut |item: Item, index| {
+                                    if self.exceeded_frame_size_limit(
+                                        full_output.len() + response_ids.len(),
+                                    ) {
+                                        end_bound = Bound::from_item(&item);
+                                        upper = index; // shrink upper so that remaining range gets correct fingerprint
+                                        return Ok(false);
+                                    }
 
-                        full_output.extend(&o);
-                        o.clear();
+                                    response_ids.extend(item.id.iter());
+                                    num_response_ids += 1;
+                                    Ok(true)
+                                })?;
+
+                            self.encode_bound_to(&mut o, &end_bound);
+                            self.encode_mode_to(&mut o, Mode::IdList);
+                            o.extend(encode_var_int(num_response_ids as u64));
+                            o.append(&mut response_ids);
+
+                            full_output.extend(&o);
+                            o.clear();
+                        }
                     }
                 }
             }

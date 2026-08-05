@@ -9,7 +9,7 @@ use core::convert::TryInto;
 use core::ops::Deref;
 
 use crate::types::{Accumulator, Bound, Fingerprint, Item};
-use crate::{Error, Id};
+use crate::{Error, Id, ID_SIZE};
 
 /// Storage
 #[derive(Debug)]
@@ -49,6 +49,20 @@ pub trait NegentropyStorageBase {
 
     /// Find Lower Bound
     fn find_lower_bound(&self, first: usize, last: usize, value: &Bound) -> usize;
+
+    /// Write the ids of items in `[begin, end)` into `out` (which must have
+    /// room for `(end - begin) * ID_SIZE` bytes). Returns the number of bytes
+    /// written. The default implementation uses `iterate`; storage backends may
+    /// override with a monomorphized bulk copy.
+    fn emit_ids(&self, begin: usize, end: usize, out: &mut [u8]) -> Result<usize, Error> {
+        let mut offset = 0usize;
+        self.iterate(begin, end, &mut |item: Item, _| {
+            out[offset..offset + ID_SIZE].copy_from_slice(item.id.as_bytes());
+            offset += ID_SIZE;
+            Ok(true)
+        })?;
+        Ok(offset)
+    }
 
     /// Fingerprint
     fn fingerprint(&self, begin: usize, end: usize) -> Result<Fingerprint, Error> {
@@ -146,6 +160,20 @@ impl NegentropyStorageVector {
         }
         Ok(())
     }
+
+    /// Bulk-copy the ids of items `[begin, end)` into `out`.
+    #[inline]
+    pub fn emit_ids_bulk(&self, begin: usize, end: usize, out: &mut [u8]) -> Result<usize, Error> {
+        self.check_sealed()?;
+        self.check_bounds(begin, end)?;
+        let n = end - begin;
+        debug_assert!(out.len() >= n * ID_SIZE);
+        for (i, it) in self.items[begin..end].iter().enumerate() {
+            let dst = i * ID_SIZE;
+            out[dst..dst + ID_SIZE].copy_from_slice(it.id.as_bytes());
+        }
+        Ok(n * ID_SIZE)
+    }
 }
 
 impl NegentropyStorageBase for NegentropyStorageVector {
@@ -175,6 +203,10 @@ impl NegentropyStorageBase for NegentropyStorageVector {
         }
 
         Ok(())
+    }
+
+    fn emit_ids(&self, begin: usize, end: usize, out: &mut [u8]) -> Result<usize, Error> {
+        self.emit_ids_bulk(begin, end, out)
     }
 
     fn fingerprint(&self, begin: usize, end: usize) -> Result<Fingerprint, Error> {
