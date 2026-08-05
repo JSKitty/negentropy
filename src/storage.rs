@@ -5,6 +5,7 @@
 //! Module that contains the various storage implementations
 
 use alloc::vec::Vec;
+use core::convert::TryInto;
 use core::ops::Deref;
 
 use crate::types::{Accumulator, Bound, Fingerprint, Item};
@@ -66,6 +67,7 @@ pub trait NegentropyStorageBase {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NegentropyStorageVector {
     items: Vec<Item>,
+    prefix: Vec<Accumulator>,
     sealed: bool,
 }
 
@@ -81,6 +83,7 @@ impl NegentropyStorageVector {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             items: Vec::with_capacity(capacity),
+            prefix: Vec::new(),
             sealed: false,
         }
     }
@@ -106,6 +109,17 @@ impl NegentropyStorageVector {
 
         self.items.sort();
         self.items.dedup();
+
+        // Build prefix sums of item ids (interpreted as little-endian 256-bit
+        // integers). fingerprint(begin, end) can then be computed in O(1) as
+        // the difference of two prefix entries instead of re-adding all items.
+        let mut acc = Accumulator::new();
+        self.prefix = Vec::with_capacity(self.items.len() + 1);
+        self.prefix.push(acc);
+        for item in self.items.iter() {
+            acc.add(&item.id)?;
+            self.prefix.push(acc);
+        }
 
         Ok(())
     }
@@ -161,6 +175,31 @@ impl NegentropyStorageBase for NegentropyStorageVector {
         }
 
         Ok(())
+    }
+
+    fn fingerprint(&self, begin: usize, end: usize) -> Result<Fingerprint, Error> {
+        self.check_sealed()?;
+        self.check_bounds(begin, end)?;
+
+        // O(1) fingerprint via prefix sums: (prefix[end] - prefix[begin]) mod 2^256.
+        let mut sum = Accumulator::new();
+        // Negate begin-value (two's complement over 256 bits) then add end-value.
+        let b = self.prefix[begin].buf();
+        let e = self.prefix[end].buf();
+        // sum = e - b  ==  e + (~b + 1)
+        let mut borrow = true; // add 1 (two's complement negation: ~b + 1)
+        for i in 0..4 {
+            let eb = u64::from_le_bytes(e[i*8..i*8+8].try_into()?);
+            let bb = u64::from_le_bytes(b[i*8..i*8+8].try_into()?);
+            let nb = !bb;
+            let (mut v, o1) = eb.overflowing_add(nb);
+            let (v2, o2) = v.overflowing_add(borrow as u64);
+            let carry = o1 || o2;
+            v = v2;
+            sum.buf_mut()[i*8..i*8+8].copy_from_slice(&v.to_le_bytes());
+            borrow = carry;
+        }
+        sum.get_fingerprint((end - begin) as u64)
     }
 
     fn find_lower_bound(&self, mut first: usize, last: usize, value: &Bound) -> usize {

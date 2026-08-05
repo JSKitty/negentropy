@@ -179,7 +179,7 @@ impl Fingerprint {
 }
 
 /// Accumulator
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Accumulator {
     buf: [u8; ID_SIZE],
 }
@@ -226,6 +226,18 @@ impl Accumulator {
         self.buf.copy_from_slice(&wtr);
 
         Ok(())
+    }
+
+    /// Access internal buffer
+    #[inline]
+    pub(crate) fn buf(&self) -> &[u8; ID_SIZE] {
+        &self.buf
+    }
+
+    /// Access internal buffer mutably
+    #[inline]
+    pub(crate) fn buf_mut(&mut self) -> &mut [u8; ID_SIZE] {
+        &mut self.buf
     }
 
     /// Compute fingerprint, given set size
