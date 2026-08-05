@@ -183,8 +183,10 @@ where
         let mut prev_index: usize = 0;
         let mut skip: bool = false;
 
+        let mut o: Vec<u8> = Vec::new();
+
         while !query.is_empty() {
-            let mut o: Vec<u8> = Vec::new();
+            o.clear();
 
             let curr_bound: Bound = self.decode_bound(&mut query)?;
             let mode: Mode = self.decode_mode(&mut query)?;
@@ -253,7 +255,7 @@ where
                             self.encode_mode_to(&mut o, Mode::Skip);
                         }
 
-                        let mut response_ids: Vec<u8> = Vec::new();
+                        let mut response_ids: Vec<u8> = Vec::with_capacity(upper.saturating_sub(lower) * ID_SIZE);
                         let mut num_response_ids: usize = 0;
                         let mut end_bound = curr_bound;
 
@@ -292,7 +294,7 @@ where
                 full_output.extend(remaining_fingerprint.iter());
                 break;
             } else {
-                full_output.extend(o);
+                full_output.extend(&o);
             }
 
             prev_index = upper;
