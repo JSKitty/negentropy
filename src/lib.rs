@@ -321,8 +321,6 @@ where
                         // extend, no per-item bounds check).
                         if self.frame_size_limit == 0 {
                             let n = upper.saturating_sub(lower);
-                            let mut response_ids: Vec<u8> = vec![0u8; n * ID_SIZE];
-                            self.storage.emit_ids(lower, upper, &mut response_ids)?;
 
                             // Flush any pending o (e.g. a do_skip header) in
                             // wire order BEFORE this entry (the o buffer is
@@ -330,12 +328,17 @@ where
                             full_output.extend(&o);
                             o.clear();
 
-                            // Write directly to the final output; the o buffer
-                            // would force a second copy of the whole payload.
+                            // Grow full_output in place and emit the ids
+                            // directly into it. This avoids both a per-entry
+                            // allocation AND a second copy of the payload (the
+                            // append into full_output), halving the write
+                            // traffic for large IdList responses.
                             self.encode_bound_to(&mut full_output, &curr_bound);
                             self.encode_mode_to(&mut full_output, Mode::IdList);
                             encode_var_int_to(&mut full_output, n as u64);
-                            full_output.append(&mut response_ids);
+                            let base = full_output.len();
+                            full_output.resize(base + n * ID_SIZE, 0);
+                            self.storage.emit_ids(lower, upper, &mut full_output[base..])?;
                         } else {
                             let mut response_ids: Vec<u8> = Vec::with_capacity(upper.saturating_sub(lower) * ID_SIZE);
                             let mut num_response_ids: usize = 0;
