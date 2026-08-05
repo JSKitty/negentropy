@@ -112,12 +112,6 @@ impl IdSet {
         }
     }
 
-    /// Number of present keys.
-    #[inline]
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
     /// Iterate over present keys. Order is undefined and may differ between
     /// calls; the negentropy protocol does not prescribe IdList leftover order.
     pub(crate) fn iter_full<'a>(&'a self) -> impl Iterator<Item = &'a [u8; ID_SIZE]> + 'a {

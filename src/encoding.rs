@@ -2,7 +2,6 @@
 // Copyright (c) 2023 Yuki Kishimoto
 // Distributed under the MIT software license
 
-use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::TryInto;
 
@@ -36,7 +35,7 @@ pub(crate) fn decode_var_int(encoded: &mut &[u8]) -> Result<u64, Error> {
     Ok(res)
 }
 
-pub(crate) fn encode_var_int(mut n: u64) -> Vec<u8> {
+pub(crate) fn encode_var_int(n: u64) -> Vec<u8> {
     let mut o: Vec<u8> = Vec::with_capacity(10);
     encode_var_int_to(&mut o, n);
     o
