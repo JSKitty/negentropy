@@ -221,33 +221,33 @@ where
                 Mode::IdList => {
                     let num_ids: u64 = decode_var_int(&mut query)?;
 
-                    let mut their_elems = IdSet::with_capacity(num_ids as usize);
-
-                    for _ in 0..num_ids {
-                        let e: &[u8] = get_bytes(&mut query, ID_SIZE)?;
-                        their_elems.insert_from(e);
-                    }
-
-                    self.storage.iterate(lower, upper, &mut |item: Item, _| {
-                        let k: Id = item.id;
-                        if !their_elems.contains(k.as_bytes()) {
-                            if self.is_initiator {
-                                have_ids.push(k);
-                            }
-                        } else {
-                            their_elems.remove(k.as_bytes());
-                        }
-
-                        Ok(true)
-                    })?;
-
                     if self.is_initiator {
-                        skip = true;
+                        // Initiator: classify which of their ids we have / lack.
+                        let mut their_elems = IdSet::with_capacity(num_ids as usize);
+                        for _ in 0..num_ids {
+                            let e: &[u8] = get_bytes(&mut query, ID_SIZE)?;
+                            their_elems.insert_from(e);
+                        }
+                        self.storage.iterate(lower, upper, &mut |item: Item, _| {
+                            let k: Id = item.id;
+                            if !their_elems.contains(k.as_bytes()) {
+                                have_ids.push(k);
+                            } else {
+                                their_elems.remove(k.as_bytes());
+                            }
+                            Ok(true)
+                        })?;
 
+                        skip = true;
                         for k in their_elems.iter_full() {
                             need_ids.push(Id::from_byte_array(*k));
                         }
                     } else {
+                        // Relay (non-initiator): the classify pass is dead work here
+                        // (its only outputs, have_ids / need_ids, are initiator-only).
+                        // Advance past their id list and respond with all our ids.
+                        get_bytes(&mut query, (num_ids as usize) * ID_SIZE)?;
+
                         // do_skip
                         if skip {
                             skip = false;
