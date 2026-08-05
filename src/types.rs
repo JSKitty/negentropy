@@ -199,7 +199,8 @@ impl Accumulator {
         let p = &self.buf[..];
         let po = buf;
 
-        let mut wtr = Vec::with_capacity(ID_SIZE);
+        // Reuse a stack-allocated buffer instead of allocating a Vec per item.
+        let mut wtr = [0u8; ID_SIZE];
 
         for i in 0..4 {
             let orig = Wrapping(u64::from_le_bytes(p[(i * 8)..(i * 8 + 8)].try_into()?));
@@ -217,7 +218,7 @@ impl Accumulator {
                 next_carry = Wrapping(1u64);
             }
 
-            wtr.extend_from_slice(&next.0.to_le_bytes());
+            wtr[(i * 8)..(i * 8 + 8)].copy_from_slice(&next.0.to_le_bytes());
             curr_carry = next_carry;
             next_carry = Wrapping(0u64);
         }
