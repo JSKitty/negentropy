@@ -277,7 +277,7 @@ where
                         self.encode_bound_to(&mut o, &end_bound);
                         self.encode_mode_to(&mut o, Mode::IdList);
                         o.extend(encode_var_int(num_response_ids as u64));
-                        o.extend(response_ids);
+                        o.append(&mut response_ids);
 
                         full_output.extend(&o);
                         o.clear();
