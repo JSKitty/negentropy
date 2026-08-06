@@ -27,7 +27,6 @@ mod encoding;
 mod error;
 mod id;
 mod idset;
-mod sha256;
 mod storage;
 mod types;
 

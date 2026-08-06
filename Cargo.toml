@@ -16,7 +16,12 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std"]
-std = []
+# std build: bitcoin_hashes with its own "std" feature -> SIMD on all platforms.
+# no_std build: bitcoin_hashes no-std (scalar fallback, keeps MSRV-capable code path).
+std = ["bitcoin_hashes/std"]
+
+[dependencies]
+bitcoin_hashes = { version = "1.1", default-features = false }
 
 [[example]]
 name = "negentropy"

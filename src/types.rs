@@ -9,7 +9,7 @@ use core::num::Wrapping;
 use core::ops::Deref;
 
 use crate::encoding::encode_var_int;
-use crate::{sha256, Error, Id, FINGERPRINT_SIZE, ID_SIZE};
+use crate::{Error, Id, FINGERPRINT_SIZE, ID_SIZE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -242,13 +242,37 @@ impl Accumulator {
 
     /// Compute fingerprint, given set size
     pub fn get_fingerprint(&self, n: u64) -> Result<Fingerprint, Error> {
-        let var_int: Vec<u8> = encode_var_int(n);
+        // Build input as [32-byte accumulator || varint set-size] on the stack,
+        // without intermediate Vec allocations; bitcoin_hashes hashes a slice.
+        let mut input = [0u8; ID_SIZE + 10];
+        input[..ID_SIZE].copy_from_slice(&self.buf);
 
-        let mut input: Vec<u8> = Vec::with_capacity(ID_SIZE + var_int.len());
-        input.extend(&self.buf);
-        input.extend(var_int);
+        // varint: big-endian groups of 7 bits, continuation bit 0x80 set on
+        // every byte except the final (highest-order) one.
+        let mut tmp = [0u8; 10];
+        let mut idx = 0;
+        let mut n2 = n;
+        while n2 > 0 {
+            tmp[idx] = (n2 & 0x7F) as u8;
+            n2 >>= 7;
+            idx += 1;
+        }
+        let mut size_len = 0;
+        if n == 0 {
+            input[ID_SIZE] = 0;
+            size_len = 1;
+        } else {
+            for i in (0..idx).rev() {
+                let mut b = tmp[i];
+                if i != 0 {
+                    b |= 0x80;
+                }
+                input[ID_SIZE + size_len] = b;
+                size_len += 1;
+            }
+        }
 
-        let hash: [u8; 32] = sha256::hash(input);
+        let hash: [u8; 32] = bitcoin_hashes::sha256::Hash::hash(&input[..ID_SIZE + size_len]).to_byte_array();
 
         Ok(Fingerprint {
             buf: hash[0..FINGERPRINT_SIZE].try_into()?,
