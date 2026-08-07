@@ -85,6 +85,12 @@ pub struct NegentropyStorageVector {
     sealed: bool,
 }
 
+/// Items between successive checkpoints in the prefix-sum table.
+///
+/// Trades a bounded number of additions per fingerprint for a table
+/// PREFIX_BLOCK times smaller.
+const PREFIX_BLOCK: usize = 16;
+
 impl NegentropyStorageVector {
     /// Create new storage
     #[inline]
@@ -121,18 +127,23 @@ impl NegentropyStorageVector {
         }
         self.sealed = true;
 
-        self.items.sort();
+        // `Item`'s ordering compares timestamp and id, so equal elements are
+        // identical and stability is unobservable. An unstable sort avoids the
+        // merge-sort scratch allocation.
+        self.items.sort_unstable();
         self.items.dedup();
 
         // Build prefix sums of item ids (interpreted as little-endian 256-bit
         // integers). fingerprint(begin, end) can then be computed in O(1) as
         // the difference of two prefix entries instead of re-adding all items.
         let mut acc = Accumulator::new();
-        self.prefix = Vec::with_capacity(self.items.len() + 1);
+        self.prefix = Vec::with_capacity(self.items.len() / PREFIX_BLOCK + 1);
         self.prefix.push(acc);
-        for item in self.items.iter() {
+        for (idx, item) in self.items.iter().enumerate() {
             acc.add(&item.id)?;
-            self.prefix.push(acc);
+            if (idx + 1) % PREFIX_BLOCK == 0 {
+                self.prefix.push(acc);
+            }
         }
 
         Ok(())
@@ -163,6 +174,18 @@ impl NegentropyStorageVector {
 
     /// Bulk-copy the ids of items `[begin, end)` into `out`.
     #[inline]
+    /// Running sum of the ids of `items[..i]`: the nearest checkpoint at or
+    /// before `i`, plus the items between it and `i`.
+    #[inline]
+    fn sum_to(&self, i: usize) -> Result<Accumulator, Error> {
+        let block: usize = i / PREFIX_BLOCK;
+        let mut acc: Accumulator = self.prefix[block];
+        for item in &self.items[block * PREFIX_BLOCK..i] {
+            acc.add(&item.id)?;
+        }
+        Ok(acc)
+    }
+
     pub fn emit_ids_bulk(&self, begin: usize, end: usize, out: &mut [u8]) -> Result<usize, Error> {
         self.check_sealed()?;
         self.check_bounds(begin, end)?;
@@ -216,8 +239,10 @@ impl NegentropyStorageBase for NegentropyStorageVector {
         // O(1) fingerprint via prefix sums: (prefix[end] - prefix[begin]) mod 2^256.
         let mut sum = Accumulator::new();
         // Negate begin-value (two's complement over 256 bits) then add end-value.
-        let b = self.prefix[begin].buf();
-        let e = self.prefix[end].buf();
+        let b_acc = self.sum_to(begin)?;
+        let e_acc = self.sum_to(end)?;
+        let b = b_acc.buf();
+        let e = e_acc.buf();
         // sum = e - b  ==  e + (~b + 1)
         let mut borrow = true; // add 1 (two's complement negation: ~b + 1)
         for i in 0..4 {
