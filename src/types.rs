@@ -193,37 +193,24 @@ impl Accumulator {
 
     /// Add
     pub fn add(&mut self, buf: &[u8; ID_SIZE]) -> Result<(), Error> {
-        let mut curr_carry = Wrapping(0u64);
-        let mut next_carry = Wrapping(0u64);
-
-        let p = &self.buf[..];
-        let po = buf;
-
-        // Reuse a stack-allocated buffer instead of allocating a Vec per item.
-        let mut wtr = [0u8; ID_SIZE];
+        // 256-bit little-endian add, four 64-bit lanes with carry. Both inputs
+        // are fixed-size arrays, so the lane splits cannot fail, and the result
+        // is written straight back rather than through a scratch copy.
+        let mut carry: u64 = 0;
 
         for i in 0..4 {
-            let orig = Wrapping(u64::from_le_bytes(p[(i * 8)..(i * 8 + 8)].try_into()?));
-            let other_v = Wrapping(u64::from_le_bytes(po[(i * 8)..(i * 8 + 8)].try_into()?));
+            let lo: usize = i * 8;
+            let hi: usize = lo + 8;
 
-            let mut next = orig;
+            let a: u64 = u64::from_le_bytes(self.buf[lo..hi].try_into()?);
+            let b: u64 = u64::from_le_bytes(buf[lo..hi].try_into()?);
 
-            next += curr_carry;
-            if next < orig {
-                next_carry = Wrapping(1u64);
-            }
+            let (sum, c1) = a.overflowing_add(b);
+            let (sum, c2) = sum.overflowing_add(carry);
 
-            next += other_v;
-            if next < other_v {
-                next_carry = Wrapping(1u64);
-            }
-
-            wtr[(i * 8)..(i * 8 + 8)].copy_from_slice(&next.0.to_le_bytes());
-            curr_carry = next_carry;
-            next_carry = Wrapping(0u64);
+            self.buf[lo..hi].copy_from_slice(&sum.to_le_bytes());
+            carry = (c1 | c2) as u64;
         }
-
-        self.buf.copy_from_slice(&wtr);
 
         Ok(())
     }
