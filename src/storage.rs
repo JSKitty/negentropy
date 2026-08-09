@@ -109,6 +109,28 @@ impl NegentropyStorageVector {
     }
 
     /// Insert item
+    /// Insert many items at once.
+    ///
+    /// Equivalent to calling [`NegentropyStorageVector::insert`] for each item,
+    /// but the seal check and the capacity growth happen once rather than per
+    /// item, which lets the copy run as a block.
+    pub fn insert_many<I>(&mut self, items: I) -> Result<(), Error>
+    where
+        I: IntoIterator<Item = (u64, Id)>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        if self.sealed {
+            return Err(Error::AlreadySealed);
+        }
+
+        let iter = items.into_iter();
+        self.items.reserve(iter.len());
+        self.items
+            .extend(iter.map(|(created_at, id)| Item::with_timestamp_and_id(created_at, id)));
+
+        Ok(())
+    }
+
     pub fn insert(&mut self, created_at: u64, id: Id) -> Result<(), Error> {
         if self.sealed {
             return Err(Error::AlreadySealed);
